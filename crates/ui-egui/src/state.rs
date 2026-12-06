@@ -71,6 +71,8 @@ pub enum TaskBarContext {
     Text { doc: u64, layer: u64 },
     /// The image layer Quick Actions bar for one pixel layer or smart object.
     Image { doc: u64, layer: u64 },
+    /// The Adjustment Brush's bar for one document (#17621).
+    AdjustmentBrush { doc: u64 },
 }
 
 /// The contextual task bar's context bookkeeping (#16758), kept out of saved state.
@@ -226,6 +228,9 @@ impl Default for DocumentSnap {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct UiState {
     pub tool: Tool,
+    /// Session-only Import Data Set settings and the current opening.
+    #[serde(skip)]
+    pub import_data_set_dialog: crate::import_data_set_dialog::State,
     /// The tools used so far, most recent first and each one once. The first tool of a shortcut
     /// group (the tools sharing a key, [`Tool::key`]) is the one its key brings back, and the first
     /// tool of a toolbar slot is the one the slot shows, as in Photoshop (#2608, #3569). One list
@@ -471,9 +476,6 @@ pub struct UiState {
     /// The History row to scroll into view on the next pass (`history::reveal`).
     #[serde(skip)]
     pub history_reveal: Option<craft::ui::patterns::panels::HistoryKey>,
-    /// The toolbar's Edit Toolbar drawer is open.
-    #[serde(skip)]
-    pub toolbar_drawer: bool,
     /// The Properties panel's Transform link: W and H change together. On at start; not saved.
     #[serde(skip, default = "yes")]
     pub properties_linked: bool,
@@ -536,6 +538,7 @@ impl Default for UiState {
     fn default() -> Self {
         Self {
             tool: Tool::Move,
+            import_data_set_dialog: Default::default(),
             group_tools: Vec::new(),
             spring: None,
             recent_files: Default::default(),
@@ -610,7 +613,6 @@ impl Default for UiState {
             histogram: ScopePanelState::default(),
             history_snapshot: None,
             history_reveal: None,
-            toolbar_drawer: false,
             properties_linked: true,
             brush_section: 0,
             brush_curves_open: BTreeSet::new(),
