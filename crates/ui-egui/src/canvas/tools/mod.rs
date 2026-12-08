@@ -32,6 +32,7 @@ use craft::ui::primitives::Draw;
 use craft::ui::runtime::{keys, pointer};
 
 use super::document_display::{self, CanvasHost};
+use super::paint_mouse::{ColorHudPress, color_hud_press};
 use super::scroll_all_windows::{self, Source};
 use super::zoom_all_windows;
 use crate::PhotocraftApp;
@@ -358,6 +359,8 @@ struct Preflight<'a, 'x> {
     /// A hosted dialog's pick runs the pass: its presses are the dialog's own, so the painting refusals and the quick-pick
     /// chord (which belong to the selected tool) do not apply.
     dialog: bool,
+    /// The selected tool owns the normal canvas, with no dialog or session tool standing in.
+    selected_canvas: bool,
     /// The selection tools' outline is open (a Polygonal or Magnetic Lasso being drawn): an arrow nudges it, not the
     /// layer. Read before the pass takes the families' state out of the app.
     outline_open: bool,
@@ -367,6 +370,9 @@ struct Preflight<'a, 'x> {
     rotate_view_stand_in: bool,
     /// Perspective Crop with nothing pending gives a primary ⌘ press to Move; with ⌥ as well it still draws its box.
     perspective_stand_in: bool,
+    /// The selected tool's own family tool takes the press: no dialog pick, open Free Transform or symmetry session
+    /// stands in for it, so a press is a stroke attempt of the selected tool.
+    own_tool: bool,
 }
 
 impl CanvasTool for Preflight<'_, '_> {
@@ -377,6 +383,18 @@ impl CanvasTool for Preflight<'_, '_> {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let tool = self.tool;
         let doc = cx.space().map(|space| space.view.to_doc(pointer.pos));
+        if self.selected_canvas
+            && let Some(press) = color_hud_press(tool, pointer.button, pointer.mods)
+        {
+            if let ColorHudPress::Open = press
+                && let Some(doc) = doc
+            {
+                self.scope.with_app(|app| crate::color_hud::open_for_canvas_tool(app, tool, pointer.pos, [doc.x, doc.y]));
+            }
+            // The HUD owns the held pointer independently. Spending the secondary press prevents
+            // the underlying tool from dragging or issuing a context menu on release.
+            return ToolAction::Done;
+        }
         if pointer.button == PointerButton::Primary
             && !self.dialog
             && let Some(doc) = doc
@@ -450,6 +468,9 @@ impl CanvasTool for Preflight<'_, '_> {
     }
 
     fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        if self.selected_canvas && color_hud_press(self.tool, button, mods).is_some() {
+            return true;
+        }
         if !self.dialog && self.scope.with_app(|app| super::quick_pick::takes(app, mods)) {
             return true;
         }
@@ -489,8 +510,8 @@ impl CanvasTool for Preflight<'_, '_> {
 
 impl Preflight<'_, '_> {
     /// The refusals of a painting press: a hidden or locked target, a layer that must be rasterized first, a group, a
-    /// Clone Stamp with no source, the Spot Healing Brush's Alt-click. Each says why itself; true when the press is
-    /// refused.
+    /// Clone Stamp with no source, the Spot Healing Brush's Alt-click, and the first Mixer Brush stroke under a symmetry
+    /// (its one-time alert). Each says why itself; true when the press is refused.
     fn refused(&self, pointer: &ToolPointer, at: [f64; 2]) -> bool {
         let tool = self.tool;
         let pressure = pointer.sample.pressure;
@@ -510,6 +531,7 @@ impl Preflight<'_, '_> {
                 || crate::rasterize_prompt::intercept(app, tool, at[0], at[1], pressure)
                 || refuse_group(app, tool)
                 || crate::retouch_ui::clone_stamp_without_source(app, tool)
+                || (self.own_tool && crate::symmetry_ui::unsupported_tool_alert(app, tool, mods))
         })
     }
 }
@@ -547,6 +569,7 @@ fn with_rig<R>(
 ) -> R {
     let tool = app.ui.tool;
     let fam = family(tool);
+    let primary = host.is_primary(app);
     let scale_ruler = crate::analysis::canvas::scale_ruler_on(app, host);
     let in_gesture = ToolHost::in_gesture(ctx, host.canvas_id());
     // The one Zoom tool keeps the press of the canvas it began on, and its pass advances that press; another
@@ -703,10 +726,12 @@ fn with_rig<R>(
             inner: selected,
             tool,
             dialog: dialog_picked || scale_ruler,
+            selected_canvas: primary && !(dialog_picked || scale_ruler || transform_picked || symmetry_picked),
             outline_open,
             alt_stand_in,
             rotate_view_stand_in,
             perspective_stand_in,
+            own_tool: !dialog_picked && !transform_picked && !symmetry_picked,
         };
         let mut tool_host = ToolHost::new().momentary(momentary);
         if let Some(mover) = command_t.as_mut() {
@@ -766,7 +791,11 @@ pub(crate) fn run(app: &mut PhotocraftApp, ui: &egui::Ui, host: CanvasHost, out:
     let navigation = document_display::navigation(app);
     // A pick a dialog arms on the canvas stands in for the selected tool, so the Hand's Cmd and Alt zoom is not in effect.
     let dialog_picks = app.session.active_index() == Some(host.idx) && crate::dialogs::canvas_input::armed(app).is_some();
-    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks);
+    // Shift+Alt+right belongs to the selected Hand's HUD. Alt+primary still lends the Zoom tool,
+    // and an actual held Space command still routes independently inside Momentary.
+    let hand_hud_press =
+        primary && tool == Tool::Hand && out.press.phase.start().is_some_and(|start| color_hud_press(tool, start.button, out.press.mods).is_some());
+    tools.momentary.hand_selected(tool == Tool::Hand && app.ui.transform.is_none() && !dialog_picks && !hand_hud_press);
     let mut momentary_navigation = navigation;
     if !app.ui.tool_options.zoom_scrubby {
         let mods = pointer::mods(&ctx);
